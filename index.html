@@ -130,7 +130,7 @@ details summary{cursor:pointer;color:var(--tx2);margin:8px 0}
         <button class="btn btn-sm danger" id="btnClearInput">입력 초기화</button>
       </div>
     </div>
-    <p class="muted small" style="margin:8px 0 12px">SAP EXPORT 파일(일반·특별)을 한 번에 끌어다 놓으면 계정구분으로 자동 분리하고, 실적분류코드 HKC* 채권 행만 사용합니다. 원화수익률은 SAP ‘수익률 + 스왑률’로 계산합니다. SAP에 없는 BClass·최종 섹터와, 투자 분류상 국가·지역은 종목 마스터에서 ISIN으로 채웁니다.</p>
+    <p class="muted small" style="margin:8px 0 12px">SAP EXPORT 파일(일반·특별)을 한 번에 끌어다 놓으면 계정구분으로 자동 분리하고, 실적분류코드 HKC* 채권 행만 사용합니다. 스왑마진은 명세부와 같은 방식으로, 채권의 헤지수단거래번호로 스왑 행(포지션ID)을 찾아 FX는 계약환율·초기교환환율·기간으로, CRS는 스왑률로 계산하고 원화수익률 = 외화매입 + 스왑마진으로 산출합니다. SAP에 없는 BClass·최종 섹터와, 투자 분류상 국가·지역은 종목 마스터에서 ISIN으로 채웁니다.</p>
     <div class="drop" id="autoDrop" style="margin-bottom:14px;padding:22px">SAP EXPORT 파일 끌어다 놓기 또는 클릭 <span class="dim">(여러 개 가능 · 계정 자동 구분)</span><input type="file" id="autoFile" accept=".xlsx,.xlsm,.xls" multiple hidden></div>
     <div class="grid2" id="uploadCards"></div>
   </div>
@@ -198,7 +198,7 @@ details summary{cursor:pointer;color:var(--tx2);margin:8px 0}
         <label class="btn">JSON 가져오기<input type="file" id="masterImport" accept=".json" hidden></label>
       </div>
     </div>
-    <p class="muted small" style="margin:8px 0">SAP에 없는 분류 값을 ISIN 기준으로 기억합니다. 스왑마진은 계정·매입수익률(로트)별로 저장됩니다. 여기서 고친 값은 다음 업로드부터 적용됩니다.</p>
+    <p class="muted small" style="margin:8px 0">SAP에 없는 분류 값을 ISIN 기준으로 기억합니다. 스왑마진은 매번 SAP의 연결 스왑에서 새로 계산하므로 마스터에 저장하지 않습니다. 여기서 고친 값은 다음 업로드부터 적용됩니다.</p>
     <div class="scroll" id="masterTable" style="max-height:70vh"></div>
   </div>
 </section>
@@ -355,7 +355,24 @@ function sapProfile(headers){
   const nh=headers.map(norm);
   if(!SAP_PROFILE.sig.every(s=>nh.includes(s)))return null;
   const map={};for(const [k,h] of Object.entries(SAP_PROFILE.map)){const i=nh.indexOf(h);if(i>=0)map[k]=i}
-  return {map,filterIdx:nh.indexOf(norm(SAP_PROFILE.filterCol)),acctIdx:nh.indexOf(SAP_PROFILE.acctCol),acctNameIdx:nh.indexOf(SAP_PROFILE.acctNameCol)};
+  const H={};for(const [k,h] of Object.entries({posId:'포지션id',hedgeNo:'헤지수단거래번호',assetCd:'자산구분코드',swapRate:'스왑률',fwdRate:'계약환율',initRate:'초기교환환율',mat:'만기일자',start:'기간시작',name:'종목명'}))H[k]=nh.indexOf(h);
+  return {map,hx:H,filterIdx:nh.indexOf(norm(SAP_PROFILE.filterCol)),acctIdx:nh.indexOf(SAP_PROFILE.acctCol),acctNameIdx:nh.indexOf(SAP_PROFILE.acctNameCol)};
+}
+/* 명세부 로직: 스왑 행(자산구분코드 SW/FX)을 포지션ID로 색인 → 채권의 헤지수단거래번호로 연결
+   스왑마진 = FX: (계약환율-초기교환환율)/초기교환환율/(만기일자-기간시작)*100*365, SW(CRS): 스왑률 */
+function hedgeIndex(src){
+  const H=src.hx,idx={};if(!H||H.posId<0||H.assetCd<0)return idx;
+  const day=v=>{if(typeof v==='number')return v;const d=fmtDate(v);return d?Date.parse(d)/864e5:null};
+  for(const r of src.rows){
+    const cd=String(r[H.assetCd]??'').trim();if(cd!=='SW'&&cd!=='FX')continue;
+    const id=String(r[H.posId]??'').trim();if(!id)continue;
+    let m=null;
+    if(cd==='FX'){const fw=num(r[H.fwdRate]),ini=num(r[H.initRate]),d1=day(r[H.mat]),d0=day(r[H.start]);
+      if(isNum(fw)&&isNum(ini)&&ini&&isNum(d1)&&isNum(d0)&&d1>d0)m=(fw-ini)/ini/(d1-d0)*100*365}
+    else m=num(r[H.swapRate]);
+    if(!idx[id])idx[id]={m,type:cd==='FX'?'FX':'CRS',name:String(r[H.name]??''),mat:fmtDate(r[H.mat])};
+  }
+  return idx;
 }
 function rowAcct(r,src){
   if(src.acctIdx>=0){const v=String(r[src.acctIdx]??'').trim();if(v==='1')return '일반';if(v==='2')return '특별'}
@@ -400,7 +417,8 @@ function buildRecords(src,acct){
       bclass:str(g(r,'bclass')),sector:str(g(r,'sector')),
       faceFx:num(g(r,'faceFx')),coupon:num(g(r,'coupon')),mp:num(g(r,'mp')),buy:num(g(r,'buy')),
       swap:num(g(r,'swap')),krw:num(g(r,'krw')),dur:num(g(r,'dur')),
-      faceKrw:num(g(r,'faceKrw')),buyKrw:num(g(r,'buyKrw')),book
+      faceKrw:num(g(r,'faceKrw')),buyKrw:num(g(r,'buyKrw')),book,
+      hedgeNo:str(g(r,'hedgeNo')),hedgeType:str(g(r,'hedgeType')),hedgeName:str(g(r,'hedgeName')),hedgeMat:str(g(r,'hedgeMat')),swapRaw:num(g(r,'swapRaw'))
     });
   }
   // 분류(일반/KP물/구조화/사모사채) — 없으면 실적분류명에서 도출
@@ -466,8 +484,8 @@ function enrich(p,prevIdx){
   // 스왑마진 / 원화적용
   if(isNum(p.swap)){src.swap='sap'}
   else if(isNum(p.krw)&&isNum(p.buy)){p.swap=p.krw-p.buy;src.swap='sap'}
-  else{const ms=masterSwap(m,p.acct,p.buy);
-    if(isNum(ms)){p.swap=ms;src.swap='master'}
+  else{
+    if(isNum(p.swapRaw)){p.swap=p.swapRaw;src.swap='guess'}
     else if(pv&&isNum(pv.swap)&&Math.abs((pv.buy??0)-(p.buy??0))<1e-6){p.swap=pv.swap;src.swap='prev'}
     else{p.swap=null;src.swap='missing'}}
   if(!isNum(p.krw)){p.krw=(isNum(p.buy)&&isNum(p.swap))?p.buy+p.swap:null}
@@ -707,6 +725,7 @@ function renderUploads(){
       const miss=FIELDS.filter(f=>f.req&&src.map[f.k]==null);
       h+=`<div class="stat"><div><b>${pos.length}</b><span>종목(로트)</span></div><div><b>${F.f0(t.book)}</b><span>장부금액(억원)</span></div><div><b>${F.f1(t.face)}</b><span>외화액면(mil)</span></div><div><b>${F.f2(t.krw)}</b><span>원화수익률(%)</span></div><div><b>${F.f2(t.dur)}</b><span>듀레이션</span></div></div>`;
       if(miss.length)h+=`<div class="banner warn" style="margin-top:10px">필수 컬럼 인식 실패: ${miss.map(f=>f.l).join(', ')} — 아래 컬럼 매핑에서 지정하세요.</div>`;
+      if(src.hedge){const hg=src.hedge;h+=`<p class="small" style="margin:8px 0 0"><span class="pill ${hg.linked===hg.total?'ok':'warn'}">헤지 연결 ${hg.linked}/${hg.total}</span> <span class="muted">CRS ${hg.types.CRS} · FX ${hg.types.FX}${hg.linked<hg.total?` · 미연결 ${hg.total-hg.linked}건은 마스터 또는 채권 행 스왑률 사용`:''}</span></p>`}
       if(src.unit&&src.unit.length)h+=`<p class="small muted" style="margin:8px 0 0">단위 보정: ${src.unit.join(', ')}</p>`;
       h+=`<details><summary>${src.profile==='SAP'?'SAP EXPORT 형식 인식 · ':''}컬럼 매핑 (${Object.keys(src.map).length}/${FIELDS.length} 인식, 시트: ${esc(src.sheet||'-')})</summary><div class="map-grid">`;
       for(const f of FIELDS){
@@ -741,7 +760,15 @@ async function loadSapFile(a,file){
     const wb=await readWorkbook(file);
     let cands=wb.SheetNames.map(n=>({n,aoa:sheetAOA(wb.Sheets[n])})).map(x=>({...x,h:findHeader(x.aoa)})).filter(x=>x.h>=0);
     if(!cands.length){toast('헤더(ISIN/국제표준코드 포함 행)를 찾지 못했습니다');return}
-    const pick=cands.find(x=>a!=='auto'&&x.n.includes(a))||cands[0];
+    // 일일 명세부(.xlsm)처럼 raw-data_채권 / raw-data_스왑 시트가 나뉜 경우: SAP 형식 시트를 합쳐서 처리
+    const sapC=cands.filter(x=>sapProfile((x.aoa[x.h]||[]).map(v=>v==null?'':String(v))));
+    if(sapC.length>1){
+      const hdr=sapC[0].aoa[sapC[0].h];const sig=headerSig(hdr.map(v=>v==null?'':String(v)));
+      const same=sapC.filter(x=>headerSig(x.aoa[x.h].map(v=>v==null?'':String(v)))===sig);
+      const merged=[hdr,...same.flatMap(x=>x.aoa.slice(x.h+1))];
+      loadSapAOA(a,file.name,merged,same.map(x=>x.n).join('+'));return;
+    }
+    const pick=(sapC.length?sapC:cands).find(x=>a!=='auto'&&x.n.includes(a))||(sapC.length?sapC:cands)[0];
     loadSapAOA(a,file.name,pick.aoa,pick.n);
   }catch(e){console.error(e);toast('파일을 읽지 못했습니다: '+e.message)}
 }
@@ -753,16 +780,27 @@ function makeSrc(fileName,aoa,sheet){
   const prof=sapProfile(headers);
   const map=colMaps[sig]?{...colMaps[sig]}:prof?prof.map:autoMap(headers);
   const src={fileName,sheet:sheet||'',headers,rows:aoa.slice(h+1),map,filterIdx:-1,acctIdx:-1,acctNameIdx:-1};
-  if(prof)Object.assign(src,{profile:'SAP',filterIdx:prof.filterIdx,acctIdx:prof.acctIdx,acctNameIdx:prof.acctNameIdx});
+  if(prof)Object.assign(src,{profile:'SAP',hx:prof.hx,filterIdx:prof.filterIdx,acctIdx:prof.acctIdx,acctNameIdx:prof.acctNameIdx});
   return src;
 }
 /* SAP 409열 원본 → 필요한 열·해당 계정 채권 행만 남겨 저장 용량 축소 */
 function compactSrc(src,acct){
   const keep=[...new Set([...Object.values(src.map),src.filterIdx,src.acctIdx,src.acctNameIdx].filter(i=>i>=0))].sort((x,y)=>x-y);
   const pos=i=>keep.indexOf(i);
-  const rows=src.rows.filter(r=>(src.filterIdx<0||String(r[src.filterIdx]??'').startsWith(SAP_PROFILE.filterPrefix))&&(!rowAcct(r,src)||rowAcct(r,src)===acct)).map(r=>keep.map(i=>r[i]));
+  const hidx=hedgeIndex(src),hn=src.hx?src.hx.hedgeNo:-1;
+  let linked=0,total=0;const types={CRS:0,FX:0};
+  const rows=src.rows.filter(r=>(src.filterIdx<0||String(r[src.filterIdx]??'').startsWith(SAP_PROFILE.filterPrefix))&&(!rowAcct(r,src)||rowAcct(r,src)===acct)).map(r=>{
+    const no=hn>=0?String(r[hn]??'').trim():'';const h=no?hidx[no]:null;total++;
+    if(h&&isNum(h.m)){linked++;types[h.type]++}
+    return [...keep.map(i=>r[i]),no,h&&isNum(h.m)?h.m:null,h?h.type:'',h?h.name:'',h?h.mat:''];
+  });
   const map={};for(const [k,i] of Object.entries(src.map))map[k]=pos(i);
-  return {fileName:src.fileName,sheet:src.sheet,profile:'SAP',headers:keep.map(i=>src.headers[i]),rows,map,filterIdx:pos(src.filterIdx),acctIdx:pos(src.acctIdx),acctNameIdx:pos(src.acctNameIdx)};
+  // 스왑마진은 연결된 스왑에서 계산한 값을 사용, 채권 행 '스왑률'은 미연결 시 참고용으로만 보관
+  const n=keep.length;
+  if(map.swap!=null)map.swapRaw=map.swap;
+  Object.assign(map,{hedgeNo:n,swap:n+1,hedgeType:n+2,hedgeName:n+3,hedgeMat:n+4});
+  return {fileName:src.fileName,sheet:src.sheet,profile:'SAP',headers:[...keep.map(i=>src.headers[i]),'헤지수단거래번호','스왑마진(연결 스왑 계산)','헤지유형','헤지수단 종목명','스왑만기'],rows,map,
+    filterIdx:pos(src.filterIdx),acctIdx:pos(src.acctIdx),acctNameIdx:pos(src.acctNameIdx),hedge:{linked,total,types}};
 }
 function srcAccts(src){const s=new Set();if(src.profile!=='SAP')return s;
   for(const r of src.rows){if(src.filterIdx>=0&&!String(r[src.filterIdx]??'').startsWith(SAP_PROFILE.filterPrefix))continue;const a=rowAcct(r,src);if(a)s.add(a)}return s}
@@ -836,7 +874,6 @@ function upsertMaster(pos,date,onlyConfirmed){
     const ok=k=>!onlyConfirmed||!['guess','missing','prev'].includes(p._src?.[k])||onlyConfirmed==='all';
     m.name=p.name||m.name;m.issuer=p.issuer||m.issuer;m.ccy=p.ccy||m.ccy;
     for(const k of['country','region','bclass','sector'])if(p[k]&&ok(k))m[k]=p[k];
-    if(isNum(p.swap)&&ok('swap'))m.swaps[lotKey(p.acct,p.buy)]=p.swap;
     if(date&&(!m.upd||date>=m.upd))m.upd=date;
   }
   store.set('master',master);
@@ -989,8 +1026,8 @@ function exportExcel(){
   ws['!cols']=[{wch:14},{wch:16},{wch:14},{wch:14},{wch:12},{wch:14},{wch:14},{wch:14},{wch:12},{wch:12},{wch:12},{wch:12}];
   XLSX.utils.book_append_sheet(wb,ws,'보고서');
   // 채권명세
-  const H=['기준일자','종목명','국제표준코드','발행인명','명목통화','국가','지역','분류','실적분류코드','상품유형명','SAP 채권분류','BClass 채권분류','최종 섹터분류','액면금액(외화)','coupon','외화민평','외화매입','스왑마진','원화적용','듀레이션','액면금액','매입금액','장부금액'];
-  const K=['date','name','isin','issuer','ccy','country','region','cls','perf','prod','sapCls','bclass','sector','faceFx','coupon','mp','buy','swap','krw','dur','faceKrw','buyKrw','book'];
+  const H=['기준일자','종목명','국제표준코드','발행인명','명목통화','국가','지역','분류','실적분류코드','상품유형명','SAP 채권분류','BClass 채권분류','최종 섹터분류','액면금액(외화)','coupon','외화민평','외화매입','스왑마진','원화적용','듀레이션','액면금액','매입금액','장부금액','헤지수단거래번호','헤지유형','헤지수단 종목명','스왑만기'];
+  const K=['date','name','isin','issuer','ccy','country','region','cls','perf','prod','sapCls','bclass','sector','faceFx','coupon','mp','buy','swap','krw','dur','faceKrw','buyKrw','book','hedgeNo','hedgeType','hedgeName','hedgeMat'];
   for(const a of ACCTS){if(!S.pos[a].length)continue;
     const w=XLSX.utils.aoa_to_sheet([H,...S.pos[a].map(p=>K.map(k=>p[k]??''))]);
     w['!cols']=H.map((h,i)=>({wch:i===1?34:i===2?14:12}));
@@ -1066,11 +1103,10 @@ function renderMaster(){
   const q=($('#masterSearch').value||'').toLowerCase();
   const ks=Object.keys(master).filter(k=>{const m=master[k];return !q||(k+' '+(m.name||'')+' '+(m.issuer||'')).toLowerCase().includes(q)}).sort((a,b)=>(master[a].ccy||'').localeCompare(master[b].ccy||'')||(master[a].name||'').localeCompare(master[b].name||''));
   $('#masterCount').textContent=Object.keys(master).length+'종목';
-  let h='<table class="rep"><thead><tr><th>ISIN</th><th>종목명</th><th>발행인</th><th>통화</th><th>국가</th><th>지역</th><th>BClass</th><th>최종 섹터</th><th>스왑마진 (계정|매입수익률=값)</th><th>갱신</th><th></th></tr></thead><tbody>';
+  let h='<table class="rep"><thead><tr><th>ISIN</th><th>종목명</th><th>발행인</th><th>통화</th><th>국가</th><th>지역</th><th>BClass</th><th>최종 섹터</th><th>갱신</th><th></th></tr></thead><tbody>';
   for(const k of ks.slice(0,600)){const m=master[k];
-    const sw=Object.entries(m.swaps||{}).map(([kk,v])=>`${kk}=${+v.toFixed(4)}`).join('; ');
     const ti=(f,w)=>`<input class="cell" type="text" data-mi="${esc(k)}" data-mk="${f}" value="${esc(m[f]||'')}" style="width:${w}px">`;
-    h+=`<tr><td>${esc(k)}</td><td>${esc(m.name)}</td><td class="dim">${esc(m.issuer)}</td><td class="c">${esc(m.ccy)}</td><td>${ti('country',100)}</td><td><select class="cell" data-mi="${esc(k)}" data-mk="region">${['',...REGIONS].map(x=>`<option ${x===m.region?'selected':''}>${x}</option>`).join('')}</select></td><td>${ti('bclass',150)}</td><td><select class="cell" data-mi="${esc(k)}" data-mk="sector">${['',...SECTORS].map(x=>`<option ${x===m.sector?'selected':''}>${x}</option>`).join('')}</select></td><td><input class="cell" type="text" data-mi="${esc(k)}" data-mk="swaps" value="${esc(sw)}" style="width:240px"></td><td class="dim">${esc(m.upd||'')}</td><td><button class="btn sm danger" data-mdel="${esc(k)}">×</button></td></tr>`}
+    h+=`<tr><td>${esc(k)}</td><td>${esc(m.name)}</td><td class="dim">${esc(m.issuer)}</td><td class="c">${esc(m.ccy)}</td><td>${ti('country',100)}</td><td><select class="cell" data-mi="${esc(k)}" data-mk="region">${['',...REGIONS].map(x=>`<option ${x===m.region?'selected':''}>${x}</option>`).join('')}</select></td><td>${ti('bclass',150)}</td><td><select class="cell" data-mi="${esc(k)}" data-mk="sector">${['',...SECTORS].map(x=>`<option ${x===m.sector?'selected':''}>${x}</option>`).join('')}</select></td><td class="dim">${esc(m.upd||'')}</td><td><button class="btn sm danger" data-mdel="${esc(k)}">×</button></td></tr>`}
   h+='</tbody></table>';if(ks.length>600)h+=`<p class="muted">검색어로 좁혀 주세요 (${ks.length}건 중 600건 표시)</p>`;
   $('#masterTable').innerHTML=h;
   $('#masterTable').querySelectorAll('[data-mk]').forEach(el=>el.onchange=()=>{const m=master[el.dataset.mi],k=el.dataset.mk;
