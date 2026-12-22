@@ -62,6 +62,7 @@ main:has(#tab-master.on){max-width:none}
 table.mtab td.wrap{white-space:normal;min-width:220px}
 table.mtab thead th{position:sticky;top:57px;z-index:2}
 table.mtab td{padding:4px 6px}
+.rules{margin:4px 0 10px}.rules summary{color:var(--tx)}
 table th,table td{border:1px solid var(--line);padding:5px 8px;white-space:nowrap}
 table th{background:var(--panel2);color:var(--tx2);font-weight:600;font-size:12px;text-align:center}
 table td.n{text-align:right}
@@ -204,7 +205,8 @@ details summary{cursor:pointer;color:var(--tx2);margin:8px 0}
         <button class="btn" id="btnUniPrint">인쇄 / PDF</button>
       </div>
     </div>
-    <p class="muted small" style="margin:8px 0">점검 탭과 같은 포지션(기준일)을 사용합니다. 채권구분은 저장하지 않고 규칙으로 도출합니다 — <b>국가=대한민국 → KP</b>(섹터=KP 업종), 그 외 점검 섹터 기준으로 콜러블→Callable, 구조화→Securitized, 일반회사채·일반금융채→Corporate, 국공채·국제기구→BClass3가 Treasury/Sovereign이면 Treasury/Soverign 아니면 Quasi-Soverign/Muni (섹터=BClass3). ‘유니버스 자료 가져오기’는 투자Pool 업종분류·원화 업종 매핑·명세 시트를 읽어 유니버스 종목수와 종목 마스터의 BClass3/KP 업종을 채웁니다.</p>
+    <p class="muted small" style="margin:8px 0">점검 탭과 같은 포지션(기준일)을 사용합니다. ‘유니버스 자료 가져오기’는 투자Pool 업종분류·원화 업종 매핑·명세 시트를 읽어 유니버스 종목수, BClass 계층, 종목 마스터의 BClass3/KP 업종을 채웁니다.</p>
+    <details class="rules" open><summary><b>유니버스 채권구분 도출 기준</b></summary><div id="uniRules"></div></details>
     <div class="row">
       <span class="muted">유니버스 종목수 — KP 제외</span><input type="text" id="uniPool" class="num" style="width:80px">
       <span class="muted">KP</span><input type="text" id="uniKp" class="num" style="width:80px">
@@ -226,7 +228,7 @@ details summary{cursor:pointer;color:var(--tx2);margin:8px 0}
         <label class="btn">JSON 가져오기<input type="file" id="masterImport" accept=".json" hidden></label>
       </div>
     </div>
-    <p class="muted small" style="margin:8px 0">SAP에 없는 분류 값(국가·지역·점검 섹터·유니버스 섹터)을 ISIN 기준으로 기억합니다. 유니버스 섹터 칸은 국가가 대한민국이면 KP 업종, 그 외에는 BClass3를 입력받습니다. 스왑마진은 매번 SAP의 연결 스왑에서 새로 계산하므로 마스터에 저장하지 않습니다. 여기서 고친 값은 다음 업로드부터 적용됩니다.</p>
+    <p class="muted small" style="margin:8px 0">SAP에 없는 분류 값(국가·지역·점검 섹터·유니버스 섹터)을 ISIN 기준으로 기억합니다. 유니버스 섹터 칸은 국가가 대한민국이면 KP 업종, 그 외에는 BClass3를 입력받습니다. 채권구분 도출 기준은 ③ 유니버스 섹터 탭 상단에 있으며, 셀에 마우스를 올리면 적용된 규칙이 보입니다. 스왑마진은 매번 SAP의 연결 스왑에서 새로 계산하므로 마스터에 저장하지 않습니다. 여기서 고친 값은 다음 업로드부터 적용됩니다.</p>
     <div id="masterTable"></div>
   </div>
 </section>
@@ -500,13 +502,41 @@ function uniSrc(p,src,m){
   if(isKP(p)){src.bclass3='na';if(!src.kpInd)src.kpInd=p.kpInd?(m&&m.kpInd?'master':'sap'):'missing'}
   else{src.kpInd='na';if(!src.bclass3)src.bclass3=p.bclass3?(m&&m.bclass3?'master':'sap'):'missing'}
 }
+/* BClass3 → BClass1 (투자Pool 업종분류 계층). 가져온 Pool이 있으면 그것을 우선 사용 */
+const B3_BUILTIN={
+  'Corporate':['Banking','Brokerage Assetmanagers Exchanges','Finance Companies','Insurance','Other Financial','REITs','Real Estate','Basic Industry','Capital Goods','Communications','Consumer Cyclical','Consumer Non-Cyclical','Energy','Healthcare','Other Industrial','Technology','Transportation','Electric','Natural Gas','Other Utility'],
+  'Government-Related':['Government Guaranteed','Government Owned, No Guarantee','Government Sponsored','Local Authority','Local Government Guaranteed','Local Government','Local Govt Owned, No Guarantee','Sovereign','Supranational'],
+  'Municipals':['Higher Education','Prim & Sec Education','Hospitals','Multi-Family Housing','Econ & Indust Development','Appropriation','City','County','School District','Other','Income Tax Financing','Miscellaneous Tax','Sales Tax','State','Airports','Non-Toll','Ports & Marinas','Toll Roads, Bridges & Tunnels','Combined Utilities','Electricity & Public Power','Water & Sewer'],
+  'Securitized':['Mortgage Assets','Securitized'],
+  'Treasury':['Treasury']
+};
+function b3Level1(b3){if(!b3)return '';if(uni.b3Map&&uni.b3Map[b3])return uni.b3Map[b3];for(const [k,v] of Object.entries(B3_BUILTIN))if(v.includes(b3))return k;return ''}
+/* 유니버스 채권구분 도출 규칙 — 계산과 화면 설명이 모두 이 목록을 사용 */
+const UNI_RULES=[
+  {cond:'국가 = 대한민국',g:'KP',sec:'KP 업종 (국내채권 유니버스·업종분류 준용)',test:(p,b3,b1)=>isKP(p)},
+  {cond:'점검 섹터 = 콜러블',g:'Callable',sec:'BClass3',test:(p)=>p.sector==='콜러블'},
+  {cond:'점검 섹터 = 구조화',g:'Securitized',sec:'BClass3',test:(p)=>p.sector==='구조화'},
+  {cond:'BClass3 = Treasury 또는 Sovereign',g:'Treasury/Soverign',sec:'BClass3',test:(p,b3)=>b3==='Treasury'||b3==='Sovereign'},
+  {cond:'BClass3의 상위 BClass1 = Government-Related 또는 Municipals',g:'Quasi-Soverign/Muni',sec:'BClass3',test:(p,b3,b1)=>b1==='Government-Related'||b1==='Municipals'},
+  {cond:'BClass3의 상위 BClass1 = Corporate (예: Other Industrial)',g:'Corporate',sec:'BClass3',test:(p,b3,b1)=>b1==='Corporate'},
+  {cond:'BClass3의 상위 BClass1 = Securitized',g:'Securitized',sec:'BClass3',test:(p,b3,b1)=>b1==='Securitized'}
+];
 function uniOf(p){
-  const m=master[p.isin]||{};const b3=p.bclass3||m.bclass3||'';const kpi=p.kpInd||m.kpInd||'';
-  if(isKP(p))return {g:'KP',s:kpi||'(KP 업종 미입력)',miss:!kpi};
-  let g={'콜러블':'Callable','구조화':'Securitized','일반회사채':'Corporate','일반금융채':'Corporate'}[p.sector];
-  if(p.sector==='국공채'||p.sector==='국제기구')g=b3?(['Treasury','Sovereign'].includes(b3)?'Treasury/Soverign':'Quasi-Soverign/Muni'):'(BClass3 미입력)';
-  if(!g)g='(점검 섹터 미입력)';
-  return {g,s:b3||'(BClass3 미입력)',miss:!b3};
+  const m=master[p.isin]||{};const b3=p.bclass3||m.bclass3||'';const kpi=p.kpInd||m.kpInd||'';const b1=b3Level1(b3);
+  const r=UNI_RULES.find(r=>r.test(p,b3,b1));
+  if(r&&r.g==='KP')return {g:'KP',s:kpi||'(KP 업종 미입력)',miss:!kpi,rule:1};
+  if(r)return {g:r.g,s:b3||'(BClass3 미입력)',miss:!b3,rule:UNI_RULES.indexOf(r)+1,conflict:uniConflict(p.sector,r.g)};
+  return {g:b3?'(BClass3 상위분류 확인 필요)':'(BClass3 미입력)',s:b3||'(BClass3 미입력)',miss:true};
+}
+/* 점검 섹터와 도출된 채권구분이 서로 맞지 않는 경우(검토용 표시) */
+function uniConflict(sector,g){
+  if((sector==='국공채'||sector==='국제기구')&&g==='Corporate')return `점검 섹터 ${sector} ↔ 유니버스 Corporate`;
+  if((sector==='일반회사채'||sector==='일반금융채')&&(g==='Treasury/Soverign'||g==='Quasi-Soverign/Muni'))return `점검 섹터 ${sector} ↔ 유니버스 ${g}`;
+  return '';
+}
+function uniRulesHTML(){
+  return `<table class="rep" style="width:auto"><thead><tr><th>순서</th><th>조건 (위에서부터 먼저 맞는 규칙 적용)</th><th>유니버스 채권구분</th><th>섹터</th></tr></thead><tbody>${UNI_RULES.map((r,i)=>`<tr><td class="c">${i+1}</td><td>${esc(r.cond)}</td><td>${esc(r.g)}</td><td>${esc(r.sec)}</td></tr>`).join('')}</tbody></table>
+  <p class="dim small" style="margin:6px 0 0">BClass3 → BClass1 대응은 ‘투자Pool 업종분류’의 BCLASS 1~3 계층을 사용합니다(가져온 Pool 우선, 없으면 내장 목록). 채권구분은 마스터에 저장하지 않고 매번 이 규칙으로 계산합니다. 점검 섹터와 결과가 엇갈리는 종목(예: 점검 국공채인데 BClass3가 Corporate 계열)은 마스터와 유니버스 탭에 ‘검토’로 표시합니다.</p>`;
 }
 function enrich(p,prevIdx){
   const m=master[p.isin]||{},src={};
@@ -1183,6 +1213,7 @@ function uniTables(an,acct){
   return {sumT,det,grp};
 }
 function renderUniverse(){
+  $('#uniRules').innerHTML=uniRulesHTML();
   $('#uniPool').value=uni.poolCount??'';$('#uniKp').value=uni.kpCount??'';
   $('#uniPoolInfo').textContent=uni.poolDate?`투자Pool ${uni.poolSize??''}개 발행사 등록 (${uni.poolDate} 가져옴)`:'투자Pool 미등록 — 유니버스 자료를 가져오거나 직접 입력';
   if(!ACCTS.some(a=>S.pos[a].length)){$('#uniBody').innerHTML='<p class="muted">점검 탭과 같은 데이터가 필요합니다. ① 데이터 입력에서 SAP 파일을 올리거나 이력에서 기준일을 불러오세요.</p>';$('#uniWarn').innerHTML='';return}
@@ -1212,6 +1243,8 @@ function renderUniverse(){
     t+=`<datalist id="udl-bclass3">${[...new Set([...uq('bclass3'),...(uni.b3List||[])])].sort().map(x=>`<option value="${esc(x)}">`).join('')}</datalist><datalist id="udl-kpInd">${[...new Set([...uq('kpInd'),...(uni.kpList||[])])].sort().map(x=>`<option value="${esc(x)}">`).join('')}</datalist><datalist id="udl-sector">${SECTORS.map(x=>`<option value="${x}">`).join('')}</datalist>`;
     warn.push(t);
   }
+  const conf=[];const cs=new Set();Object.values(ans).forEach(an=>an.rows.forEach(r=>{if(r.u.conflict&&!cs.has(r.p.isin)){cs.add(r.p.isin);conf.push(r)}}));
+  if(conf.length)warn.push(`<div class="banner info">점검 섹터와 유니버스 채권구분이 엇갈리는 종목 ${conf.length}개 — 분류는 BClass3 기준으로 집계했습니다. 점검 섹터도 바꿔야 하는지 검토하세요: ${conf.map(r=>esc(r.p.name)+' ('+esc(r.u.conflict)+')').join(', ')}</div>`);
   $('#uniWarn').innerHTML=warn.join('');
   $('#uniWarn').querySelectorAll('[data-uisin]').forEach(el=>el.onchange=()=>{const v=el.value.trim();if(!v)return;
     const isin=el.dataset.uisin,k=el.dataset.uk;(master[isin]||(master[isin]={swaps:{}}))[k]=v;store.set('master',master);
@@ -1226,9 +1259,10 @@ function exportUniverse(){
   aoa.push(['※ KP의 경우 국내채권 유니버스 및 업종분류 준용']);
   const ws=XLSX.utils.aoa_to_sheet(aoa);ws['!cols']=[{wch:22},{wch:34},{wch:12},{wch:14},{wch:14},{wch:10}];
   XLSX.utils.book_append_sheet(wb,ws,'섹터현황');
-  const H=['기준일자','명목통화','국제표준코드','종목명','발행인명','국가','점검 섹터','채권구분','섹터','BClass3','KP 업종','액면금액','장부금액'];
+  XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet([['유니버스 채권구분 도출 기준 (위에서부터 먼저 맞는 규칙 적용)'],[],['순서','조건','유니버스 채권구분','섹터'],...UNI_RULES.map((r,i)=>[i+1,r.cond,r.g,r.sec]),[],['※ BClass3 → BClass1 대응은 투자Pool 업종분류의 BCLASS 계층 사용']]),'분류 기준');
+  const H=['기준일자','명목통화','국제표준코드','종목명','발행인명','국가','점검 섹터','채권구분','섹터','BClass3','KP 업종','액면금액','장부금액','적용 규칙','검토'];
   for(const a of ACCTS){const an=U.ans[a];if(!an)continue;
-    const w=XLSX.utils.aoa_to_sheet([H,...an.rows.map(({p,u})=>[S.date,p.ccy,p.isin,p.name,p.issuer,p.country,p.sector,u.g,u.s,p.bclass3||master[p.isin]?.bclass3||'',p.kpInd||master[p.isin]?.kpInd||'',p.faceKrw,p.book])]);
+    const w=XLSX.utils.aoa_to_sheet([H,...an.rows.map(({p,u})=>[S.date,p.ccy,p.isin,p.name,p.issuer,p.country,p.sector,u.g,u.s,p.bclass3||master[p.isin]?.bclass3||'',p.kpInd||master[p.isin]?.kpInd||'',p.faceKrw,p.book,u.rule||'',u.conflict||''])]);
     w['!cols']=H.map((x,i)=>({wch:i===3?34:i>=7&&i<=10?22:12}));XLSX.utils.book_append_sheet(wb,w,a+'명세')}
   XLSX.writeFile(wb,`외화채권_유니버스_업종_비중_현황_${(S.date||'').replace(/-/g,'')}.xlsx`);
 }
@@ -1243,7 +1277,8 @@ async function importUniverse(files){
       if(pi>=0&&pi<10){const hd=aoa[pi].map(norm);const ti=hd.indexOf('ticker'),ii=hd.indexOf('issuername'),bi=hd.indexOf('bclass3');
         const rows=aoa.slice(pi+1).filter(r=>r&&(r[ti]||r[ii]));
         uni.poolSize=rows.length;uni.poolCount=rows.length;uni.poolDate=new Date().toISOString().slice(0,10);
-        uni.b3List=[...new Set(rows.map(r=>str(r[bi])).filter(Boolean))].sort();msg.push(`투자Pool ${rows.length}개`);continue}
+        uni.b3List=[...new Set(rows.map(r=>str(r[bi])).filter(Boolean))].sort();
+        const b1i=hd.indexOf('bclass1');if(b1i>=0){const mp={};rows.forEach(r=>{const k=str(r[bi]),v=str(r[b1i]);if(k&&v)mp[k]=v});uni.b3Map=mp}msg.push(`투자Pool ${rows.length}개`);continue}
       // 원화 업종 매핑 (발행사/채권구분/업종)
       const ki=aoa.findIndex(r=>{const x=(r||[]).map(norm);return x.includes('발행사')&&x.includes('업종')});
       if(ki>=0&&n.includes('원화')){const hd=aoa[ki].map(norm);const last=(k)=>hd.lastIndexOf(k);
@@ -1276,13 +1311,13 @@ function renderMaster(){
   const uq=k=>[...new Set(Object.values(master).map(m=>m[k]).filter(Boolean))];
   let h=`<table class="rep mtab"><thead><tr><th>ISIN</th><th>종목명 / 발행인</th><th>통화</th><th>국가</th><th>지역</th><th>점검 섹터</th><th>유니버스 섹터<br><span class="dim" style="font-weight:400">KP: 업종 · 그 외: BClass3</span></th><th>유니버스<br>채권구분(도출)</th><th>갱신</th><th></th></tr></thead><tbody>`;
   for(const k of ks.slice(0,600)){const m=master[k];const kp=(m.country||'')==='대한민국';const uf=kp?'kpInd':'bclass3';
-    const u=m.country?uniOf({isin:k,country:m.country,sector:m.sector}):null;
+    const u=m.country?uniOf({isin:k,country:m.country,sector:m.sector,bclass3:m.bclass3,kpInd:m.kpInd}):null;
     h+=`<tr><td>${esc(k)}</td><td class="wrap">${esc(m.name)}<div class="dim small">${esc(m.issuer||'')}</div></td><td class="c">${esc(m.ccy)}</td>
       <td><input class="cell" type="text" list="mdl-country" data-mi="${esc(k)}" data-mk="country" value="${esc(m.country||'')}" style="width:96px"></td>
       <td><select class="cell" data-mi="${esc(k)}" data-mk="region">${['',...REGIONS].map(x=>`<option ${x===m.region?'selected':''}>${x}</option>`).join('')}</select></td>
       <td><select class="cell" data-mi="${esc(k)}" data-mk="sector">${['',...SECTORS].map(x=>`<option ${x===m.sector?'selected':''}>${x}</option>`).join('')}</select></td>
       <td class="${m[uf]?'':'flag-missing'}"><input class="cell" type="text" list="mdl-${uf}" data-mi="${esc(k)}" data-mk="${uf}" value="${esc(m[uf]||'')}" style="width:100%;min-width:180px"></td>
-      <td class="${u&&u.g.startsWith('(')?'flag-missing':''}">${esc(u?u.g:'')}</td><td class="dim">${esc(m.upd||'')}</td><td><button class="btn sm danger" data-mdel="${esc(k)}">×</button></td></tr>`}
+      <td class="${u&&u.g.startsWith('(')?'flag-missing':u&&u.conflict?'flag-guess':''}" title="${esc(u?(u.conflict?'검토: '+u.conflict:(u.rule?'규칙 '+u.rule+': '+UNI_RULES[u.rule-1].cond:'')):'')}">${esc(u?u.g:'')}${u&&u.conflict?' <span class="pill warn">검토</span>':''}</td><td class="dim">${esc(m.upd||'')}</td><td><button class="btn sm danger" data-mdel="${esc(k)}">×</button></td></tr>`}
   h+='</tbody></table>';if(ks.length>600)h+=`<p class="muted">검색어로 좁혀 주세요 (${ks.length}건 중 600건 표시)</p>`;
   h+=`<datalist id="mdl-country">${[...new Set([...uq('country'),...Object.keys(regionMap)])].map(x=>`<option value="${esc(x)}">`).join('')}</datalist>`;
   h+=`<datalist id="mdl-bclass3">${[...new Set([...uq('bclass3'),...(uni.b3List||[])])].sort().map(x=>`<option value="${esc(x)}">`).join('')}</datalist>`;
