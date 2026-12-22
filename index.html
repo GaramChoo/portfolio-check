@@ -58,6 +58,10 @@ input.num{text-align:right}
 .scroll{overflow:auto;max-width:100%}
 table{border-collapse:collapse;font-variant-numeric:tabular-nums}
 table.rep{width:100%;margin-bottom:6px}
+main:has(#tab-master.on){max-width:none}
+table.mtab td.wrap{white-space:normal;min-width:220px}
+table.mtab thead th{position:sticky;top:57px;z-index:2}
+table.mtab td{padding:4px 6px}
 table th,table td{border:1px solid var(--line);padding:5px 8px;white-space:nowrap}
 table th{background:var(--panel2);color:var(--tx2);font-weight:600;font-size:12px;text-align:center}
 table td.n{text-align:right}
@@ -222,8 +226,8 @@ details summary{cursor:pointer;color:var(--tx2);margin:8px 0}
         <label class="btn">JSON 가져오기<input type="file" id="masterImport" accept=".json" hidden></label>
       </div>
     </div>
-    <p class="muted small" style="margin:8px 0">SAP에 없는 분류 값을 ISIN 기준으로 기억합니다. 스왑마진은 매번 SAP의 연결 스왑에서 새로 계산하므로 마스터에 저장하지 않습니다. 여기서 고친 값은 다음 업로드부터 적용됩니다.</p>
-    <div class="scroll" id="masterTable" style="max-height:70vh"></div>
+    <p class="muted small" style="margin:8px 0">SAP에 없는 분류 값(국가·지역·점검 섹터·유니버스 섹터)을 ISIN 기준으로 기억합니다. 유니버스 섹터 칸은 국가가 대한민국이면 KP 업종, 그 외에는 BClass3를 입력받습니다. 스왑마진은 매번 SAP의 연결 스왑에서 새로 계산하므로 마스터에 저장하지 않습니다. 여기서 고친 값은 다음 업로드부터 적용됩니다.</p>
+    <div id="masterTable"></div>
   </div>
 </section>
 
@@ -290,6 +294,7 @@ const store={
   del(k){try{localStorage.removeItem(LS+k)}catch(e){}}
 };
 let master=store.get('master',{});
+for(const m of Object.values(master))delete m.bclass;
 let snaps=store.get('snapshots',{});
 let settings=Object.assign({},DEFAULT_SETTINGS,store.get('settings',{}));
 let regionMap=Object.assign({},DEFAULT_REGION_MAP,store.get('regionMap',{}));
@@ -356,7 +361,6 @@ const FIELDS=[
   {k:'perf',l:'실적분류코드',a:['실적분류코드','실적분류']},
   {k:'prod',l:'상품유형명',a:['상품유형명','상품유형','상품구분']},
   {k:'sapCls',l:'SAP 채권분류',a:['sap채권분류','채권분류','자산분류']},
-  {k:'bclass',l:'BClass 분류',a:['bclass채권분류','bclass','bclass분류']},
   {k:'sector',l:'최종 섹터분류',a:['최종섹터분류','섹터분류','최종섹터','섹터']},
   {k:'faceFx',l:'액면(외화)',a:['액면금액외화','외화액면','외화액면금액','액면외화','외화액면가'],req:1},
   {k:'coupon',l:'Coupon',a:['coupon','쿠폰','표면금리','표면이율','쿠폰금리']},
@@ -438,7 +442,7 @@ function buildRecords(src,acct){
       acct,date:fmtDate(g(r,'date')),name:String(g(r,'name')??'').trim(),isin,issuer:String(g(r,'issuer')??'').trim(),
       ccy:String(g(r,'ccy')??'').trim().toUpperCase(),country:str(g(r,'country')),region:str(g(r,'region')),
       cls:str(g(r,'cls')),perf:str(g(r,'perf')),prod:str(g(r,'prod')),sapCls:str(g(r,'sapCls')),
-      bclass:str(g(r,'bclass')),sector:str(g(r,'sector')),
+      sector:str(g(r,'sector')),
       faceFx:num(g(r,'faceFx')),coupon:num(g(r,'coupon')),mp:num(g(r,'mp')),buy:num(g(r,'buy')),
       swap:num(g(r,'swap')),krw:num(g(r,'krw')),dur:num(g(r,'dur')),
       faceKrw:num(g(r,'faceKrw')),buyKrw:num(g(r,'buyKrw')),book,
@@ -465,13 +469,13 @@ function str(v){return v==null?'':String(v).trim()}
    보강 (마스터 / 추정 / 직전값)
 ========================================================= */
 function guessSector(p){
-  const prod=(p.prod||'').toLowerCase(),sap=(p.sapCls||'').toLowerCase(),bc=(p.bclass||'').toLowerCase();
-  if(sap.includes('supernational')||sap.includes('supranational')||p.country==='국제기구')return '국제기구';
-  if(prod.includes('callable')||prod.includes('콜'))return '콜러블';
-  if(p.cls==='구조화'||sap.includes('구조화')||sap.includes('신종')||bc.includes('securitized')||(p.perf||'').includes('구조화'))return '구조화';
-  if(sap.includes('sovereign')||sap.includes('quasi')||bc.includes('treasury')||bc.includes('government')||bc.includes('municipal'))return '국공채';
-  if(bc.includes('financial')||sap.includes('financial'))return '일반금융채';
-  if(bc.includes('industrial')||sap.includes('corporate')||bc.includes('utility'))return '일반회사채';
+  const prod=(p.prod||'').toLowerCase(),sap=(p.sapCls||'').toLowerCase(),b3=(p.bclass3||'').toLowerCase();
+  if(sap.includes('supernational')||sap.includes('supranational')||b3==='supranational'||p.country==='국제기구')return '국제기구';
+  if(p.cls==='구조화'||sap.includes('구조화')||sap.includes('신종')||/securitized|mortgage|abs|cmbs/.test(b3)||(p.perf||'').includes('구조화'))return '구조화';
+  if(prod.includes('callable')||prod.includes('콜')||/callab?le|callble|\d+Y?\s*NC\s*\d/i.test(p.name||''))return '콜러블';
+  if(sap.includes('sovereign')||sap.includes('quasi')||/treasury|sovereign|government|local|state|agency|municipal/.test(b3))return '국공채';
+  if(/banking|brokerage|finance|insurance|reit/.test(b3)||sap.includes('financial'))return '일반금융채';
+  if(b3||sap.includes('corporate'))return '일반회사채';
   return '';
 }
 function lotKey(acct,buy){return acct+'|'+(isNum(buy)?buy.toFixed(4):'*')}
@@ -520,9 +524,8 @@ function enrich(p,prevIdx){
   else if(p.region){src.region='sap'}
   else if(p.country&&regionMap[p.country]){p.region=regionMap[p.country];src.region='map'}
   else{p.region='';src.region='missing'}
-  take('bclass',m.bclass,null); if(src.bclass==='missing')src.bclass='opt';
-  take('sector',m.sector,guessSector(p));
   p.bclass3=p.bclass3||m.bclass3||'';p.kpInd=p.kpInd||m.kpInd||'';
+  take('sector',m.sector,guessSector(p));
   if(!p.kpInd&&isKP(p)){const g=guessKpInd(p.issuer);if(g){p.kpInd=g;src.kpInd='guess'}}
   uniSrc(p,src,m);
   const pv=prevIdx&&prevIdx[p.acct+'|'+p.isin];
@@ -868,7 +871,7 @@ function loadSapAOA(a,fileName,aoa,sheet){
 }
 
 /* 보완 입력 표 */
-const FIX_FIELDS=[{k:'sector',l:'최종 섹터'},{k:'country',l:'국가'},{k:'region',l:'지역'},{k:'bclass',l:'BClass'},{k:'bclass3',l:'BClass3'},{k:'kpInd',l:'KP 업종'},{k:'swap',l:'스왑마진',n:1},{k:'mp',l:'외화민평',n:1},{k:'dur',l:'듀레이션',n:1},{k:'buy',l:'외화매입',n:1},{k:'faceFx',l:'외화액면',n:1}];
+const FIX_FIELDS=[{k:'sector',l:'점검 섹터'},{k:'country',l:'국가'},{k:'region',l:'지역'},{k:'bclass3',l:'BClass3'},{k:'kpInd',l:'KP 업종'},{k:'swap',l:'스왑마진',n:1},{k:'mp',l:'외화민평',n:1},{k:'dur',l:'듀레이션',n:1},{k:'buy',l:'외화매입',n:1},{k:'faceFx',l:'외화액면',n:1}];
 function needsFix(p){return FIX_FIELDS.some(f=>['guess','missing','prev'].includes(p._src?.[f.k]))}
 function renderFix(){
   const rows=[];ACCTS.forEach(a=>S.pos[a].forEach((p,i)=>{if(p._src&&needsFix(p))rows.push({a,i,p})}));
@@ -898,7 +901,6 @@ function renderFix(){
   h+=`<datalist id="dl-country">${[...new Set([...uniq('country'),...Object.keys(regionMap)])].map(x=>`<option value="${esc(x)}">`).join('')}</datalist>`;
   h+=`<datalist id="dl-bclass3">${[...new Set([...uniq('bclass3'),...(uni.b3List||[])])].sort().map(x=>`<option value="${esc(x)}">`).join('')}</datalist>`;
   h+=`<datalist id="dl-kpInd">${[...new Set([...uniq('kpInd'),...(uni.kpList||[])])].sort().map(x=>`<option value="${esc(x)}">`).join('')}</datalist>`;
-  h+=`<datalist id="dl-bclass">${[...new Set([...uniq('bclass'),'Treasury','Government-Related','Industrial','Financial Institutions','Utility','Securitized','Municipals'])].map(x=>`<option value="${esc(x)}">`).join('')}</datalist>`;
   $('#fixTable').innerHTML=h;
   $('#fixTable').querySelectorAll('[data-fk]').forEach(el=>el.onchange=()=>{
     const p=S.pos[el.dataset.fa][+el.dataset.fi],k=el.dataset.fk;
@@ -910,7 +912,7 @@ function renderFix(){
     if(k==='swap'||k==='buy'){p.krw=(isNum(p.buy)&&isNum(p.swap))?p.buy+p.swap:null}
     el.closest('td').className=p._src[k]==='missing'?'flag-missing':'';
     // 같은 ISIN 다른 로트에도 분류 반영
-    if(['sector','country','region','bclass','bclass3','kpInd'].includes(k)){ACCTS.forEach(a=>S.pos[a].forEach(q=>{if(q!==p&&q.isin===p.isin&&q._src[k]!=='sap'){q[k]=p[k];q._src[k]=p._src[k]}}))}
+    if(['sector','country','region','bclass3','kpInd'].includes(k)){ACCTS.forEach(a=>S.pos[a].forEach(q=>{if(q!==p&&q.isin===p.isin&&q._src[k]!=='sap'){q[k]=p[k];q._src[k]=p._src[k]}}))}
     saveDraft();
   });
 }
@@ -921,7 +923,7 @@ function upsertMaster(pos,date,onlyConfirmed){
       if(isNum(p.swap)&&m.swaps[lotKey(p.acct,p.buy)]==null)m.swaps[lotKey(p.acct,p.buy)]=p.swap;continue}
     const ok=k=>!onlyConfirmed||!['guess','missing','prev'].includes(p._src?.[k])||onlyConfirmed==='all';
     m.name=p.name||m.name;m.issuer=p.issuer||m.issuer;m.ccy=p.ccy||m.ccy;
-    for(const k of['country','region','bclass','sector','bclass3','kpInd'])if(p[k]&&ok(k))m[k]=p[k];
+    for(const k of['country','region','sector','bclass3','kpInd'])if(p[k]&&ok(k))m[k]=p[k];
     if(date&&(!m.upd||date>=m.upd))m.upd=date;
   }
   store.set('master',master);
@@ -1074,8 +1076,8 @@ function exportExcel(){
   ws['!cols']=[{wch:14},{wch:16},{wch:14},{wch:14},{wch:12},{wch:14},{wch:14},{wch:14},{wch:12},{wch:12},{wch:12},{wch:12}];
   XLSX.utils.book_append_sheet(wb,ws,'보고서');
   // 채권명세
-  const H=['기준일자','종목명','국제표준코드','발행인명','명목통화','국가','지역','분류','실적분류코드','상품유형명','SAP 채권분류','BClass 채권분류','최종 섹터분류','액면금액(외화)','coupon','외화민평','외화매입','스왑마진','원화적용','듀레이션','액면금액','매입금액','장부금액','헤지수단거래번호','헤지유형','헤지수단 종목명','스왑만기'];
-  const K=['date','name','isin','issuer','ccy','country','region','cls','perf','prod','sapCls','bclass','sector','faceFx','coupon','mp','buy','swap','krw','dur','faceKrw','buyKrw','book','hedgeNo','hedgeType','hedgeName','hedgeMat'];
+  const H=['기준일자','종목명','국제표준코드','발행인명','명목통화','국가','지역','분류','실적분류코드','상품유형명','SAP 채권분류','최종 섹터분류','BClass3','KP 업종','액면금액(외화)','coupon','외화민평','외화매입','스왑마진','원화적용','듀레이션','액면금액','매입금액','장부금액','헤지수단거래번호','헤지유형','헤지수단 종목명','스왑만기'];
+  const K=['date','name','isin','issuer','ccy','country','region','cls','perf','prod','sapCls','sector','bclass3','kpInd','faceFx','coupon','mp','buy','swap','krw','dur','faceKrw','buyKrw','book','hedgeNo','hedgeType','hedgeName','hedgeMat'];
   for(const a of ACCTS){if(!S.pos[a].length)continue;
     const w=XLSX.utils.aoa_to_sheet([H,...S.pos[a].map(p=>K.map(k=>p[k]??''))]);
     w['!cols']=H.map((h,i)=>({wch:i===1?34:i===2?14:12}));
@@ -1269,17 +1271,25 @@ async function importUniverse(files){
 /* 마스터 */
 function renderMaster(){
   const q=($('#masterSearch').value||'').toLowerCase();
-  const ks=Object.keys(master).filter(k=>{const m=master[k];return !q||(k+' '+(m.name||'')+' '+(m.issuer||'')).toLowerCase().includes(q)}).sort((a,b)=>(master[a].ccy||'').localeCompare(master[b].ccy||'')||(master[a].name||'').localeCompare(master[b].name||''));
+  const ks=Object.keys(master).filter(k=>{const m=master[k];return !q||(k+' '+(m.name||'')+' '+(m.issuer||'')+' '+(m.country||'')+' '+(m.sector||'')+' '+(m.bclass3||'')+' '+(m.kpInd||'')).toLowerCase().includes(q)}).sort((a,b)=>(master[a].ccy||'').localeCompare(master[b].ccy||'')||(master[a].name||'').localeCompare(master[b].name||''));
   $('#masterCount').textContent=Object.keys(master).length+'종목';
-  let h='<table class="rep"><thead><tr><th>ISIN</th><th>종목명</th><th>발행인</th><th>통화</th><th>국가</th><th>지역</th><th>BClass</th><th>점검 섹터</th><th>BClass3</th><th>KP 업종</th><th>유니버스 구분(도출)</th><th>갱신</th><th></th></tr></thead><tbody>';
-  for(const k of ks.slice(0,600)){const m=master[k];
-    const ti=(f,w)=>`<input class="cell" type="text" data-mi="${esc(k)}" data-mk="${f}" value="${esc(m[f]||'')}" style="width:${w}px">`;
-    h+=`<tr><td>${esc(k)}</td><td>${esc(m.name)}</td><td class="dim">${esc(m.issuer)}</td><td class="c">${esc(m.ccy)}</td><td>${ti('country',100)}</td><td><select class="cell" data-mi="${esc(k)}" data-mk="region">${['',...REGIONS].map(x=>`<option ${x===m.region?'selected':''}>${x}</option>`).join('')}</select></td><td>${ti('bclass',150)}</td><td><select class="cell" data-mi="${esc(k)}" data-mk="sector">${['',...SECTORS].map(x=>`<option ${x===m.sector?'selected':''}>${x}</option>`).join('')}</select></td><td>${ti('bclass3',170)}</td><td>${ti('kpInd',170)}</td><td class="dim">${esc(m.country?uniOf({isin:k,country:m.country,sector:m.sector}).g:'')}</td><td class="dim">${esc(m.upd||'')}</td><td><button class="btn sm danger" data-mdel="${esc(k)}">×</button></td></tr>`}
+  const uq=k=>[...new Set(Object.values(master).map(m=>m[k]).filter(Boolean))];
+  let h=`<table class="rep mtab"><thead><tr><th>ISIN</th><th>종목명 / 발행인</th><th>통화</th><th>국가</th><th>지역</th><th>점검 섹터</th><th>유니버스 섹터<br><span class="dim" style="font-weight:400">KP: 업종 · 그 외: BClass3</span></th><th>유니버스<br>채권구분(도출)</th><th>갱신</th><th></th></tr></thead><tbody>`;
+  for(const k of ks.slice(0,600)){const m=master[k];const kp=(m.country||'')==='대한민국';const uf=kp?'kpInd':'bclass3';
+    const u=m.country?uniOf({isin:k,country:m.country,sector:m.sector}):null;
+    h+=`<tr><td>${esc(k)}</td><td class="wrap">${esc(m.name)}<div class="dim small">${esc(m.issuer||'')}</div></td><td class="c">${esc(m.ccy)}</td>
+      <td><input class="cell" type="text" list="mdl-country" data-mi="${esc(k)}" data-mk="country" value="${esc(m.country||'')}" style="width:96px"></td>
+      <td><select class="cell" data-mi="${esc(k)}" data-mk="region">${['',...REGIONS].map(x=>`<option ${x===m.region?'selected':''}>${x}</option>`).join('')}</select></td>
+      <td><select class="cell" data-mi="${esc(k)}" data-mk="sector">${['',...SECTORS].map(x=>`<option ${x===m.sector?'selected':''}>${x}</option>`).join('')}</select></td>
+      <td class="${m[uf]?'':'flag-missing'}"><input class="cell" type="text" list="mdl-${uf}" data-mi="${esc(k)}" data-mk="${uf}" value="${esc(m[uf]||'')}" style="width:100%;min-width:180px"></td>
+      <td class="${u&&u.g.startsWith('(')?'flag-missing':''}">${esc(u?u.g:'')}</td><td class="dim">${esc(m.upd||'')}</td><td><button class="btn sm danger" data-mdel="${esc(k)}">×</button></td></tr>`}
   h+='</tbody></table>';if(ks.length>600)h+=`<p class="muted">검색어로 좁혀 주세요 (${ks.length}건 중 600건 표시)</p>`;
+  h+=`<datalist id="mdl-country">${[...new Set([...uq('country'),...Object.keys(regionMap)])].map(x=>`<option value="${esc(x)}">`).join('')}</datalist>`;
+  h+=`<datalist id="mdl-bclass3">${[...new Set([...uq('bclass3'),...(uni.b3List||[])])].sort().map(x=>`<option value="${esc(x)}">`).join('')}</datalist>`;
+  h+=`<datalist id="mdl-kpInd">${[...new Set([...uq('kpInd'),...(uni.kpList||[])])].sort().map(x=>`<option value="${esc(x)}">`).join('')}</datalist>`;
   $('#masterTable').innerHTML=h;
   $('#masterTable').querySelectorAll('[data-mk]').forEach(el=>el.onchange=()=>{const m=master[el.dataset.mi],k=el.dataset.mk;
-    if(k==='swaps'){const o={};el.value.split(';').forEach(s=>{const [kk,v]=s.split('=');if(kk&&isNum(num(v)))o[kk.trim()]=num(v)});m.swaps=o}else m[k]=el.value.trim();
-    store.set('master',master);toast('저장');if(['country','sector','bclass3'].includes(k))renderMaster()});
+    m[k]=el.value.trim();store.set('master',master);toast('저장');if(['country','sector','bclass3','kpInd'].includes(k))renderMaster()});
   $('#masterTable').querySelectorAll('[data-mdel]').forEach(b=>b.onclick=()=>{if(!confirm(b.dataset.mdel+' 삭제?'))return;delete master[b.dataset.mdel];store.set('master',master);renderMaster()});
 }
 function download(name,obj){const b=new Blob([JSON.stringify(obj)],{type:'application/json'});const a=document.createElement('a');a.href=URL.createObjectURL(b);a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)}
