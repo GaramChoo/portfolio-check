@@ -654,7 +654,7 @@ function tblCcy(an){
     g.sectors.forEach((s,i)=>t.rows.push({c:[{v:g.k,span:i===0?n:0},s.k,s.a.face,s.a.book,s.a.book/T,...yv(s.a)]}));
     t.rows.push({cls:'sub',c:[{v:g.k,span:0},'소계',g.a.face,g.a.book,g.a.book/T,...yv(g.a)]});
   }
-  t.rows.push({cls:'tot',c:['총계','',an.tot.face,an.tot.book,1,...yv(an.tot)]});
+  t.rows.push({cls:'tot',c:['총계','',null,an.tot.book,1,...yv(an.tot)]});
   return t;
 }
 function tblSector(an){
@@ -801,7 +801,7 @@ function renderUploads(){
     if(src){
       const t=agg(pos);
       const miss=FIELDS.filter(f=>f.req&&src.map[f.k]==null);
-      h+=`<div class="stat"><div><b>${pos.length}</b><span>종목(로트)</span></div><div><b>${F.f0(t.book)}</b><span>장부금액(억원)</span></div><div><b>${F.f1(t.face)}</b><span>외화액면(mil)</span></div><div><b>${F.f2(t.krw)}</b><span>원화수익률(%)</span></div><div><b>${F.f2(t.dur)}</b><span>듀레이션</span></div></div>`;
+      h+=`<div class="stat"><div><b>${pos.length}</b><span>종목(로트)</span></div><div><b>${F.f0(t.book)}</b><span>장부금액(억원)</span></div><div><b>${F.f2(t.krw)}</b><span>원화수익률(%)</span></div><div><b>${F.f2(t.dur)}</b><span>듀레이션</span></div></div>`;
       if(miss.length)h+=`<div class="banner warn" style="margin-top:10px">필수 컬럼 인식 실패: ${miss.map(f=>f.l).join(', ')} — 아래 컬럼 매핑에서 지정하세요.</div>`;
       if(src.hedge){const hg=src.hedge;h+=`<p class="small" style="margin:8px 0 0"><span class="pill ${hg.linked===hg.total?'ok':'warn'}">헤지 연결 ${hg.linked}/${hg.total}</span> <span class="muted">CRS ${hg.types.CRS} · FX ${hg.types.FX}${hg.linked<hg.total?` · 미연결 ${hg.total-hg.linked}건은 마스터 또는 채권 행 스왑률 사용`:''}</span></p>`}
       if(src.unit&&src.unit.length)h+=`<p class="small muted" style="margin:8px 0 0">단위 보정: ${src.unit.join(', ')}</p>`;
